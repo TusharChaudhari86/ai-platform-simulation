@@ -1,0 +1,11 @@
+msal
+requests
+python-dotenv
+ipykernel
+azure-identity
+fastapi
+uvicorn
+python-multipart
+# tests
+pytest
+httpx
