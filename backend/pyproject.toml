@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-platform-simulation"
+version = "0.1.0"
+description = "Local server for the AI platform simulation UI: access groups, sign-in and call flows, audit and usage."
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp",
+    "azure-eventhub",
+    "azure-identity",
+    "azure-monitor-query",
+    "fastapi",
+    "msal",
+    "python-dotenv",
+    "python-multipart",
+    "requests",
+    "uvicorn",
+]
+
+[project.optional-dependencies]
+dev = ["httpx", "pytest", "pytest-cov", "ruff"]
+notebook = ["ipykernel"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--import-mode=importlib"
+
+[tool.ruff]
+line-length = 140
+src = ["src", "tests"]
