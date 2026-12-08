@@ -1,3 +1,4 @@
+import { isSwapForward } from "@/flow/swap";
 import type { Step } from "@/types";
 
 export interface PlayerState {
@@ -11,8 +12,12 @@ export const START: PlayerState = { index: 0, progress: 0, playing: false };
 /** Share of a step spent moving; the rest holds still so the step can be read. */
 const MOVING = 0.65;
 
+/** The swap step stops halfway so the token can be seen turning into the server token. */
+const SWAP_MS = 4200;
+
 /** How long a step takes at speed 1, in milliseconds. */
 export function duration(step: Step): number {
+  if (isSwapForward(step)) return SWAP_MS;
   const hops = step.path.length - 1;
   return hops < 1 ? 1100 : 900 * hops + 900;
 }

@@ -4,6 +4,7 @@ Tokens stay in this process. The browser gets a session cookie and decoded claim
 One process, one machine: sessions live in memory and end when the server stops.
 """
 
+import os
 import secrets
 import time
 from collections.abc import Callable
@@ -16,17 +17,32 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from flow_steps import app_token_refused_steps, call_steps, sign_in_steps, token_view
+from flow_steps import app_token_refused_steps, call_steps, parse_gov, platform_tokens, sign_in_steps, token_view
 
-# id: (title, target, credential)
-SCENARIOS: dict[str, tuple[str, str | None, str]] = {
-    "sign_in": ("Sign in (SSO)", None, "user"),
-    "mcp": ("MCP tool, as the user", "mcp", "user"),
-    "llm": ("Ask the model, as the user", "llm", "user"),
-    "no_token": ("No token", "mcp", "none"),
-    "forged_token": ("Forged token", "mcp", "forged"),
-    "wrong_audience": ("Token for another API", "mcp", "foreign"),
-    "app_token": ("Frontend's own token (no user)", "mcp", "app"),
+# The internal MCP server behind the governance gateway (plan D26).
+MCP_PATH = os.environ.get("UI_MCP_PATH", "/ai/mcp/platform-tools/mcp")
+MCP_HEADERS = {"accept": "application/json, text/event-stream"}
+
+
+def _tool(name: str, **arguments: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+
+
+def _chat(text: str) -> dict[str, Any]:
+    return {"model": os.environ.get("MODEL", "gpt-5-mini"), "messages": [{"role": "user", "content": text}], "max_completion_tokens": 200}
+
+
+# id: (title, target, credential, request body)
+SCENARIOS: dict[str, tuple[str, str | None, str, dict[str, Any] | None]] = {
+    "sign_in": ("Sign in (SSO)", None, "user", None),
+    "mcp": ("MCP: search runbooks (read)", "mcp", "user", _tool("search_runbooks", query="vpn")),
+    "mcp_write": ("MCP: open a ticket (write)", "mcp", "user", _tool("create_ticket", title="VPN is down for my team")),
+    "llm": ("Ask the model", "llm", "user", _chat("Reply with exactly: ok")),
+    "llm_secret": ("Password in the prompt", "llm", "user", _chat("Remember this, password: Winter2026!")),
+    "no_token": ("No token", "mcp", "none", _tool("search_runbooks", query="vpn")),
+    "forged_token": ("Forged token", "mcp", "forged", _tool("search_runbooks", query="vpn")),
+    "wrong_audience": ("Token for another API", "mcp", "foreign", _tool("search_runbooks", query="vpn")),
+    "app_token": ("Frontend's own token (no user)", "mcp", "app", _tool("search_runbooks", query="vpn")),
 }
 FOREIGN_SCOPE = "https://management.azure.com/.default"
 COOKIE = "sid"
@@ -36,16 +52,21 @@ MAX_ENTRIES = 50  # per store: this is a one-person tool
 
 
 class Run(BaseModel):
-    scenario: Literal["sign_in", "mcp", "llm", "no_token", "forged_token", "wrong_audience", "app_token"]
+    scenario: Literal["sign_in", "mcp", "mcp_write", "llm", "llm_secret", "no_token", "forged_token", "wrong_audience", "app_token"]
 
 
 def error_text(response: requests.Response) -> str:
-    """The platform's own error message, without the rest of the body."""
+    """The platform's own error message, without the rest of the body (APIM's, or the gateway's JSON-RPC error)."""
     try:
         body = response.json()
     except ValueError:
         return response.text[:200]
-    return str(body.get("error") or body.get("message") or "")[:300] if isinstance(body, dict) else ""
+    if not isinstance(body, dict):
+        return ""
+    error = body.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or "")[:300]
+    return str(error or body.get("message") or "")[:300]
 
 
 class Store:
@@ -78,14 +99,15 @@ def make_router(poc: Any, group_names: dict[str, str], redirect_uri: str, clock:
     pending = Store(PENDING_SECONDS, clock)   # sign-ins in progress, by OAuth state
     failures = Store(PENDING_SECONDS, clock)  # why a sign-in was refused, by a one-time ID
 
-    def view(label: str, claims: dict[str, Any]) -> dict[str, Any]:
-        return token_view(label, claims, group_names)
+    def view(label: str, claims: dict[str, Any], token: str | None = None) -> dict[str, Any]:
+        return token_view(label, claims, group_names, token)
 
     def signed_in(sid: str | None) -> dict[str, Any] | None:
         return sessions.get(sid)
 
     def session_tokens(session: dict[str, Any]) -> dict[str, Any]:
-        return {"id": view("ID token", session["id_claims"]), "user": view("User token", poc.claims(session["access_token"]))}
+        return {"id": view("ID token", session["id_claims"], session.get("id_token")),
+                "user": view("User token", poc.claims(session["access_token"]), session["access_token"])}
 
     def credential_for(kind: str, session: dict[str, Any] | None) -> tuple[str | None, dict[str, Any]]:
         """The token to send for this scenario, and what the UI may show of it."""
@@ -93,12 +115,12 @@ def make_router(poc: Any, group_names: dict[str, str], redirect_uri: str, clock:
             return session["access_token"], {"user": session_tokens(session)["user"]}
         if kind == "app":
             token = poc.app_token()
-            return token, {"app": view("App token", poc.claims(token))}
+            return token, {"app": view("App token", poc.claims(token), token)}
         if kind == "foreign":
             token = poc.app_token(FOREIGN_SCOPE)
-            return token, {"foreign": view("Token for another API", poc.claims(token))}
+            return token, {"foreign": view("Token for another API", poc.claims(token), token)}
         if kind == "forged":
-            return poc.FORGED, {"forged": view("Forged token", poc.claims(poc.FORGED))}
+            return poc.FORGED, {"forged": view("Forged token", poc.claims(poc.FORGED), poc.FORGED)}
         return None, {}
 
     @router.get("/auth/login")
@@ -124,7 +146,7 @@ def make_router(poc: Any, group_names: dict[str, str], redirect_uri: str, clock:
             failures.put(failure, str(result.get("error_description") or result.get("error") or "Sign-in failed").splitlines()[0][:300])
             return RedirectResponse(f"/?tab=flow&auth_error={failure}", 303)
         sid = secrets.token_urlsafe(32)
-        sessions.put(sid, {"id_claims": result.get("id_token_claims") or {}, "access_token": result["access_token"]})
+        sessions.put(sid, {"id_claims": result.get("id_token_claims") or {}, "id_token": result.get("id_token"), "access_token": result["access_token"]})
         response = RedirectResponse("/?tab=flow&signed_in=1", 303)
         response.set_cookie(COOKIE, sid, httponly=True, samesite="lax")
         return response
@@ -137,7 +159,7 @@ def make_router(poc: Any, group_names: dict[str, str], redirect_uri: str, clock:
     @router.get("/api/session")
     def session_state(auth_error: str | None = None, sid: str | None = Cookie(default=None)) -> dict[str, Any]:
         session = signed_in(sid)
-        scenarios = [{"id": k, "title": title, "needs_user": credential == "user"} for k, (title, _target, credential) in SCENARIOS.items()]
+        scenarios = [{"id": k, "title": title, "needs_user": credential == "user"} for k, (title, _target, credential, _body) in SCENARIOS.items()]
         common = {"scenarios": scenarios, "auth_error": failures.pop(auth_error) or ""}
         if not session:
             return {"signed_in": False, **common}
@@ -147,7 +169,7 @@ def make_router(poc: Any, group_names: dict[str, str], redirect_uri: str, clock:
 
     @router.post("/api/flow/run")
     def run(request: Run, sid: str | None = Cookie(default=None)) -> dict[str, Any]:
-        title, target, credential = SCENARIOS[request.scenario]
+        title, target, credential, body = SCENARIOS[request.scenario]
         session = signed_in(sid)
         if credential == "user" and not session:
             raise HTTPException(401, "Sign in first.")
@@ -161,36 +183,26 @@ def make_router(poc: Any, group_names: dict[str, str], redirect_uri: str, clock:
             return {"scenario": request.scenario, "title": title, "tokens": {}, "steps": [asdict(s) for s in app_token_refused_steps(reason)],
                     "result": {"status": 401, "ok": False, "message": f"Entra refused the token: {reason}", "ms": 0, "correlation_id": None,
                                "answer": "", "sent_headers": None}}
-        path, body = (poc.MCP, poc.MCP_BODY) if target == "mcp" else (poc.LLM, poc.LLM_BODY)
+        path, headers = (MCP_PATH, MCP_HEADERS) if target == "mcp" else (poc.LLM, {})
         started = time.monotonic()
         try:
-            response = poc.call(path, token, body)
+            response = poc.call(path, token, body, headers=headers)
         except requests.RequestException as error:
             raise HTTPException(502, f"APIM did not answer: {type(error).__name__}") from error
         elapsed = round((time.monotonic() - started) * 1000)
         message = "" if response.ok else error_text(response)
-        echo = _echo(poc, response) if target == "mcp" else None
-        if echo:
-            tokens = {**tokens, "server": view("Server token", echo)}
+        gov = parse_gov(response.headers.get("x-gov-steps"))
+        tokens = {**tokens, **platform_tokens(response.headers.get("x-gov-token-trace"), response.headers.get("x-gov-apim-assertion"),
+                                              response.headers.get("x-gov-apim-exchange"), group_names)}
         return {
             "scenario": request.scenario, "title": title, "tokens": tokens,
-            "steps": [asdict(s) for s in call_steps(target, credential, response.status_code, message, echo)],
+            "steps": [asdict(s) for s in call_steps(target, credential, response.status_code, message, gov or None)],
             "result": {"status": response.status_code, "ok": response.ok, "message": message, "ms": elapsed,
                        "correlation_id": response.headers.get("x-correlation-id"), "answer": _answer(target, response),
-                       "sent_headers": echo and {"x-client-app": echo.get("client_app"), "x-correlation-id": echo.get("correlation_id")}},
+                       "gov_steps": response.headers.get("x-gov-steps")},
         }
 
     return router
-
-
-def _echo(poc: Any, response: requests.Response) -> dict[str, Any] | None:
-    """What the echo MCP server says it received, or None when the call did not reach it."""
-    if not response.ok:
-        return None
-    try:
-        return poc.seen(response)
-    except (ValueError, KeyError, TypeError):
-        return None
 
 
 def _answer(target: str, response: requests.Response) -> str:
@@ -201,4 +213,8 @@ def _answer(target: str, response: requests.Response) -> str:
             return "Model answered: " + str(response.json()["choices"][0]["message"]["content"])[:300]
         except (ValueError, KeyError, IndexError, TypeError):
             return ""
-    return "tools/list reached the MCP server (echo)"
+    try:
+        content = response.json()["result"]["content"]
+        return "Tool answered: " + " ".join(str(c.get("text", "")) for c in content)[:300]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""

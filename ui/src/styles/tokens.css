@@ -9,7 +9,7 @@
   --ok: #3fb950; --warn: #e3b341; --danger: #f85149;
   --ok-bg: rgba(63, 185, 80, .10); --warn-bg: #2f2716; --danger-bg: #331b1e;
   /* one colour per kind of token, the same in the diagram and the inspector */
-  --t-id: #b07cf0; --t-user: #5b8def; --t-app: #e3b341; --t-server: #3fb950; --t-model: #f0883e; --t-foreign: #e06c9f; --t-code: #8b949e;
+  --t-id: #b07cf0; --t-user: #5b8def; --t-app: #e3b341; --t-server: #3fb950; --t-model: #f0883e; --t-foreign: #e06c9f; --t-code: #8b949e; --t-key: #d6a85c; --t-record: #56c2c2;
 }
 [data-theme="light"] {
   --bg: #f4f6f9; --chrome: #fff; --surface: #fff; --surface-2: #f3f5f8; --surface-3: #e9edf2; --input: #fff;
@@ -18,5 +18,5 @@
   --accent: #2f6fe0; --accent-soft: rgba(47, 111, 224, .12); --config: #8250df;
   --ok: #1a7f37; --warn: #9a6700; --danger: #cf222e;
   --ok-bg: rgba(26, 127, 55, .08); --warn-bg: #fff8e5; --danger-bg: #ffeef0;
-  --t-id: #8250df; --t-user: #2f6fe0; --t-app: #9a6700; --t-server: #1a7f37; --t-model: #bc4c00; --t-foreign: #bf3989; --t-code: #6e7781;
+  --t-id: #8250df; --t-user: #2f6fe0; --t-app: #9a6700; --t-server: #1a7f37; --t-model: #bc4c00; --t-foreign: #bf3989; --t-code: #6e7781; --t-key: #8a5a00; --t-record: #0f7b7b;
 }

@@ -14,17 +14,19 @@ export interface NodeBox extends Point {
   icon: string;
 }
 
-export const VIEW = { w: 1120, h: 540 };
+export const VIEW = { w: 1260, h: 580 };
 
 /** Centre and size of every node on the canvas. */
 export const NODES: Record<NodeId, NodeBox> = {
-  user: { id: "user", x: 85, y: 330, w: 120, h: 72, label: "User", sub: "browser", icon: "principal" },
-  frontend: { id: "frontend", x: 285, y: 330, w: 160, h: 72, label: "Frontend", sub: "ai-platform-poc", icon: "app-service" },
-  entra: { id: "entra", x: 420, y: 80, w: 196, h: 72, label: "Microsoft Entra ID", sub: "issues every token", icon: "entra-app" },
-  apim: { id: "apim", x: 560, y: 345, w: 180, h: 236, label: "APIM", sub: "the only door", icon: "apim" },
-  gateway: { id: "gateway", x: 815, y: 250, w: 160, h: 72, label: "mcp-gateway", sub: "Envoy", icon: "gateway" },
-  server: { id: "server", x: 1025, y: 250, w: 140, h: 72, label: "MCP server", sub: "echo", icon: "function" },
-  openai: { id: "openai", x: 815, y: 440, w: 160, h: 72, label: "Azure OpenAI", sub: "model", icon: "ai" },
+  user: { id: "user", x: 75, y: 380, w: 120, h: 72, label: "User", sub: "browser", icon: "principal" },
+  frontend: { id: "frontend", x: 255, y: 380, w: 160, h: 72, label: "Frontend", sub: "ai-platform-poc", icon: "app-service" },
+  entra: { id: "entra", x: 610, y: 70, w: 196, h: 72, label: "Microsoft Entra ID", sub: "issues every token", icon: "entra-app" },
+  apim: { id: "apim", x: 520, y: 395, w: 180, h: 236, label: "APIM", sub: "the only door", icon: "apim" },
+  gateway: { id: "gateway", x: 810, y: 395, w: 200, h: 236, label: "mcp-gateway", sub: "governance on AKS", icon: "gateway" },
+  keyvault: { id: "keyvault", x: 870, y: 70, w: 160, h: 72, label: "Key Vault", sub: "server credentials", icon: "key-vault" },
+  audit: { id: "audit", x: 1095, y: 70, w: 180, h: 72, label: "Event Hubs", sub: "audit records", icon: "event-hub" },
+  server: { id: "server", x: 1120, y: 320, w: 170, h: 72, label: "platform-tools", sub: "internal MCP server", icon: "function" },
+  openai: { id: "openai", x: 1120, y: 470, w: 170, h: 72, label: "Azure OpenAI", sub: "model", icon: "ai" },
 };
 
 export const EDGES: [NodeId, NodeId][] = [
@@ -33,14 +35,64 @@ export const EDGES: [NodeId, NodeId][] = [
   ["frontend", "apim"],
   ["apim", "entra"],
   ["apim", "gateway"],
+  ["gateway", "entra"],
+  ["gateway", "keyvault"],
+  ["gateway", "audit"],
   ["gateway", "server"],
-  ["apim", "openai"],
+  ["gateway", "openai"],
 ];
 
 export const ZONES = [
-  { label: "Client side", x: 12, y: 262, w: 366, h: 136 },
-  { label: "Private network, reachable only through APIM", x: 716, y: 182, w: 392, h: 322 },
+  { label: "Client side: visible to the user / app", x: 6, y: 312, w: 346, h: 136 },
+  { label: "AKS, reachable only through APIM", x: 696, y: 232, w: 552, h: 304 },
 ];
+
+/**
+ * Everything the caller (user or app) cannot see: APIM's insides and the token swap, AKS,
+ * Key Vault and Event Hubs. Entra stays outside (the user meets it at sign-in), so the
+ * shape steps down around it and slants along the sign-in line. Its left edge is APIM's public door.
+ */
+export const BLACK_BOX = {
+  points: [
+    { x: 420, y: 268 },
+    { x: 566, y: 122 },
+    { x: 738, y: 122 },
+    { x: 738, y: 18 },
+    { x: 1252, y: 18 },
+    { x: 1252, y: 566 },
+    { x: 420, y: 566 },
+  ] as Point[],
+  label: { x: 438, y: 558 },
+  centre: { x: 900, y: 300 },
+};
+
+/** Where the front token is replaced: halfway along the line from APIM to mcp-gateway. */
+export const SWAP_POINT: Point = (() => {
+  const [apimExit, gatewayEntry] = edgeLine("apim", "gateway");
+  return { x: (apimExit.x + gatewayEntry.x) / 2, y: (apimExit.y + gatewayEntry.y) / 2 };
+})();
+
+/** APIM's public URL: the only part of the platform a caller can reach. */
+export const PUBLIC_DOOR: Point = { x: 383, y: 360 };
+
+const CALLER_SIDE: NodeId[] = ["user", "frontend"];
+
+/** Can an outside caller see this hop or step at all? Only if it starts or ends on their side. */
+export function callerSees(path: readonly NodeId[]): boolean {
+  return path.some((id) => CALLER_SIDE.includes(id));
+}
+
+/** Ray casting: is this point inside the black box? */
+export function insideBlackBox(point: Point): boolean {
+  const corners = BLACK_BOX.points;
+  let inside = false;
+  for (let i = 0, j = corners.length - 1; i < corners.length; j = i++) {
+    const a = corners[i] as Point;
+    const b = corners[j] as Point;
+    if (a.y > point.y !== b.y > point.y && point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
 
 export const edgeKey = (a: NodeId, b: NodeId): string => [a, b].sort().join("~");
 
@@ -76,5 +128,6 @@ export function payloadLabel(step: Step): string {
   if (step.outcome === "fail") return step.id;
   const last = step.path[step.path.length - 1];
   if (last === "user") return "result";
+  if (last === "keyvault") return "key request";
   return last === "frontend" ? "response" : "request";
 }

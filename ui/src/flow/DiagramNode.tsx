@@ -1,17 +1,27 @@
 import type { CheckState } from "@/flow/derive";
 import type { NodeBox } from "@/flow/layout";
 import { TOKENS } from "@/flow/tokens";
-import type { TokenKind } from "@/types";
+import type { NodeId, TokenKind } from "@/types";
 
-/** APIM's checks, in the order its policy runs them. */
-const APIM_CHECKS: [string, string][] = [
-  ["E3", "Kill switch"],
-  ["E4", "Valid token"],
-  ["E5", "Permission"],
-  ["E6", "Block list"],
-  ["E5g", "Access group"],
-  ["E7", "Rate / token limit"],
-];
+/** The checks drawn inside a node, in the order they run, by step id. */
+export const CHECKLISTS: Partial<Record<NodeId, [string, string][]>> = {
+  apim: [
+    ["E3", "Kill switch"],
+    ["E4", "Valid token"],
+    ["E5", "Permission"],
+    ["E6", "Block list"],
+    ["E5g", "Access group"],
+    ["E7", "Rate / token limit"],
+  ],
+  gateway: [
+    ["G1", "1. Capture"],
+    ["G1k", "1. Kill switch"],
+    ["G2", "2. Server access"],
+    ["G3", "3. Policy"],
+    ["G4", "4. Credentials"],
+    ["G3r", "Response check"],
+  ],
+};
 const MARK: Record<CheckState, string> = { ok: "✓", fail: "✕", skip: "–", active: "●", pending: "·" };
 const ROW = 27;
 
@@ -32,7 +42,7 @@ export function DiagramNode({ node, state, held, checks }: Props) {
       <text className="node-label" x={left + 50} y={top + 27}>{node.label}</text>
       <text className="node-sub" x={left + 50} y={top + 44}>{node.sub}</text>
       {checks &&
-        APIM_CHECKS.map(([id, label], i) => {
+        (CHECKLISTS[node.id] ?? []).map(([id, label], i) => {
           const check = checks[id] ?? "pending";
           return (
             <g key={id} className={`check ${check}`} transform={`translate(${left + 14}, ${top + 66 + i * ROW})`}>

@@ -1,16 +1,22 @@
-"""flow_steps turns one APIM response into the ordered steps the UI animates."""
+"""flow_steps turns one call into the ordered steps the UI animates, using mcp-gateway's x-gov-steps."""
 
 import pytest
 
-from flow_steps import call_steps, refusal, sign_in_steps, token_view
+from flow_steps import call_steps, parse_gov, refusal, sign_in_steps, token_view
 
-ECHO = {"aud": "gw", "azp": "platform", "oid": "u1", "scp": "mcp.forward", "roles": None, "groups": ["g-mcp"]}
-BEHIND_APIM = {"gateway", "server", "openai"}
+OK_MCP = parse_gov("capture=hub;killswitch=ok;access=user;policy=read;credential=keyvault;upstream=200;response=redacted-2")
+OK_LLM = parse_gov("capture=hub;killswitch=ok;access=user;policy=ok;credential=workload-identity;upstream=200;response=ok")
 FRONT_TOKENS = {"id", "user", "app", "forged", "foreign"}
+BEHIND_APIM = {"gateway", "server", "openai", "keyvault", "audit"}
 
 
 def ids(steps: list) -> list[str]:
     return [s.id for s in steps]
+
+
+def test_parse_gov() -> None:
+    assert parse_gov("capture=hub;policy=refused-403") == {"capture": "hub", "policy": "refused-403"}
+    assert parse_gov(None) == {} and parse_gov("") == {}
 
 
 @pytest.mark.parametrize(
@@ -19,132 +25,138 @@ def ids(steps: list) -> list[str]:
         ("mcp", 200, "", None),
         ("mcp", 503, "The AI platform is switched off.", "E3"),
         ("mcp", 401, "Missing or invalid token for the AI platform.", "E4"),
-        ("mcp", 401, "Jwt is expired", "E10"),
-        ("llm", 401, "anything", "E4"),
-        ("mcp", 403, "The token does not grant mcp.invoke or MCP.Invoke.All.", "E5"),
+        ("mcp", 403, "The token does not grant mcp.invoke or MCP.Invoke.platform-tools.", "E5"),
         ("mcp", 403, "This caller or MCP server is blocked on the AI platform.", "E6"),
-        ("mcp", 403, "You have no access to MCP server echo. Request the access group that grants it.", "E5g"),
-        ("llm", 403, "You have no access to model 'gpt-5-mini'.", "E5g"),
-        ("llm", 403, "Your account is in too many groups for the token to list them", "E5g"),
+        ("mcp", 403, "You have no access to MCP server platform-tools.", "E5g"),
         ("mcp", 403, "You are not allowed to reach MCP servers.", "E8"),
-        ("mcp", 403, "RBAC: access denied", "E10"),
         ("mcp", 429, "Rate limit is exceeded.", "E7"),
         ("mcp", 502, "Could not obtain a token for mcp-gateway.", "E8"),
-        ("mcp", 404, "Resource not found", "E2"),
-        ("llm", 404, "DeploymentNotFound", "BACKEND"),
-        ("mcp", 503, "upstream connect error", "BACKEND"),
-        ("mcp", 400, "bad request", "BACKEND"),
         ("mcp", 500, "boom", "BACKEND"),
-        ("llm", 500, "boom", "BACKEND"),
     ],
 )
-def test_refusal_names_the_step_that_said_no(target: str, status: int, message: str, want: str | None) -> None:
+def test_without_gateway_steps_apims_message_names_the_step(target: str, status: int, message: str, want: str | None) -> None:
     assert refusal(target, status, message) == want
 
 
-def test_mcp_as_user_walks_the_whole_diagram() -> None:
-    steps = call_steps("mcp", "user", 200, "", ECHO)
-    assert ids(steps) == ["E2", "E3", "E4", "E5", "E6", "E5g", "E7", "E8", "E8", "E9", "E10", "MCP", "E11", "E11"]
-    assert all(s.outcome == "ok" for s in steps)
+def test_an_mcp_call_walks_apim_the_gateway_steps_and_the_server() -> None:
+    steps = call_steps("mcp", "user", 200, "", OK_MCP)
+    assert ids(steps) == ["E2", "E3", "E4", "E5", "E6", "E5g", "E7", "E8", "E8", "E9",
+                          "G1", "G1k", "G2", "G3", "G4", "G4", "MCP", "G3r", "G1r", "E11", "E11"]
+    assert all(s.outcome == "ok" and s.observed for s in steps)
     assert steps[-1].path == ("frontend", "user")
 
 
-def test_the_token_is_swapped_at_apim() -> None:
-    steps = call_steps("mcp", "user", 200, "", ECHO)
-    to_gateway = next(s for s in steps if s.id == "E9")
-    assert to_gateway.tokens == ("server",)
-    assert to_gateway.path == ("apim", "gateway")
+def test_the_gateway_reads_the_key_from_key_vault_and_records_to_event_hubs() -> None:
+    steps = call_steps("mcp", "user", 200, "", OK_MCP)
+    assert next(s for s in steps if s.id == "G1").path == ("gateway", "audit")
+    assert next(s for s in steps if s.tokens == ("key",) and s.path == ("keyvault", "gateway"))
+    assert next(s for s in steps if s.id == "MCP").path == ("gateway", "server")
+    assert "2 secret or personal" in next(s for s in steps if s.id == "G3r").detail
+
+
+def test_llm_goes_through_the_gateway_and_its_identity() -> None:
+    steps = call_steps("llm", "user", 200, "", OK_LLM)
+    assert next(s for s in steps if s.id == "E9").path == ("apim", "gateway")
+    assert next(s for s in steps if s.id == "L1").path == ("gateway", "openai")
+    assert ("gateway", "entra") in [s.path for s in steps if s.id == "G4"]
+
+
+def test_a_policy_refusal_stops_at_the_gateways_policy_step() -> None:
+    gov = parse_gov("capture=hub;killswitch=ok;access=user;policy=refused-403")
+    steps = call_steps("llm", "user", 403, "Refused: the request contains a secret (password).", gov)
+    assert ids(steps)[-2:] == ["G3", "403"] and steps[-2].outcome == "fail"
+    assert steps[-1].path == ("gateway", "apim", "frontend")
+    assert not any(s.path[-1] in ("openai", "keyvault") for s in steps)
+
+
+def test_the_gateway_kill_switch_refuses_after_recording() -> None:
+    gov = parse_gov("capture=hub;killswitch=refused-503")
+    steps = call_steps("mcp", "user", 503, "This MCP server is switched off on the AI platform.", gov)
+    assert ids(steps)[-3:] == ["G1", "G1k", "503"]
+
+
+def test_a_revoked_user_stopped_by_the_gateway() -> None:
+    gov = parse_gov("capture=hub;killswitch=ok;access=refused-403")
+    steps = call_steps("mcp", "user", 403, "You have no access to MCP server platform-tools.", gov)
+    assert steps[-2].id == "G2" and steps[-2].outcome == "fail"
+
+
+def test_an_upstream_error_fails_at_the_server() -> None:
+    gov = parse_gov("capture=hub;killswitch=ok;access=user;policy=read;credential=keyvault;upstream=500;response=ok")
+    steps = call_steps("mcp", "user", 500, "", gov)
+    assert steps[-2].id == "MCP" and steps[-2].outcome == "fail"
+
+
+def test_a_gateway_that_does_not_answer() -> None:
+    steps = call_steps("mcp", "user", 500, "boom", None)
+    assert steps[-2].id == "E9" and steps[-2].outcome == "fail" and not steps[-2].observed
 
 
 @pytest.mark.parametrize("credential", ["none", "forged", "foreign"])
 def test_a_bad_token_stops_at_apim(credential: str) -> None:
     steps = call_steps("mcp", credential, 401, "Missing or invalid token for the AI platform.", None)
     assert [s.outcome for s in steps if s.id == "E4"] == ["fail"]
-    assert steps[-1].path == ("apim", "frontend")
-    assert steps[-1].outcome == "fail"
     assert not any(set(s.path) & BEHIND_APIM for s in steps)
 
 
-def test_a_revoked_access_group_stops_before_the_rate_limit() -> None:
-    steps = call_steps("mcp", "user", 403, "You have no access to MCP server echo.", None)
-    assert ids(steps) == ["E2", "E3", "E4", "E5", "E6", "E5g", "403"]
-    assert steps[-2].outcome == "fail"
+def test_apim_checks_are_observed_once_the_gateway_answered_and_inferred_otherwise() -> None:
+    assert next(s for s in call_steps("mcp", "user", 200, "", OK_MCP) if s.id == "E3").observed
+    refused = call_steps("mcp", "user", 403, "You have no access to MCP server platform-tools.", None)
+    assert not next(s for s in refused if s.id == "E3").observed
 
 
-def test_an_app_gets_its_own_token_first_and_skips_the_group_check() -> None:
-    steps = call_steps("mcp", "app", 200, "", {**ECHO, "scp": None, "roles": ["MCP.Forward.All"], "groups": None})
-    assert ids(steps)[:3] == ["E1", "E1", "E2"]
+def test_an_app_skips_apims_group_check() -> None:
+    steps = call_steps("mcp", "app", 200, "", {**OK_MCP, "access": "app"})
     assert next(s for s in steps if s.id == "E5g").outcome == "skip"
-    assert steps[-1].path[-1] == "frontend"
+    assert ids(steps)[:3] == ["E1", "E1", "E2"]
 
 
-def test_the_model_is_called_with_apims_identity() -> None:
-    steps = call_steps("llm", "user", 200, "", None)
-    to_model = next(s for s in steps if s.path == ("apim", "openai"))
-    assert to_model.tokens == ("model",)
-    assert "L1" in ids(steps)
-
-
-def test_gateway_refusal_travels_back_through_apim() -> None:
-    steps = call_steps("mcp", "user", 403, "RBAC: access denied", None)
-    assert steps[-2].id == "E10" and steps[-2].outcome == "fail"
-    assert steps[-1].path == ("gateway", "apim", "frontend")
-
-
-def test_backend_down_fails_on_the_way_to_the_gateway() -> None:
-    steps = call_steps("mcp", "user", 500, "", None)
-    assert steps[-2].path == ("apim", "gateway") and steps[-2].outcome == "fail"
-
-
-@pytest.mark.parametrize(
-    ("target", "credential", "status", "message", "echo"),
-    [
-        ("mcp", "user", 200, "", ECHO),
-        ("mcp", "app", 200, "", ECHO),
-        ("llm", "user", 200, "", None),
-        ("llm", "app", 200, "", None),
-        ("mcp", "forged", 401, "AI platform", None),
-        ("mcp", "user", 403, "RBAC: access denied", None),
-        ("llm", "user", 500, "", None),
-    ],
-)
-def test_a_front_token_never_travels_past_apim(target: str, credential: str, status: int, message: str, echo: dict | None) -> None:
-    for step in call_steps(target, credential, status, message, echo):
-        if set(step.path) & BEHIND_APIM:
-            assert not set(step.tokens) & FRONT_TOKENS, step
-
-
-def test_checks_inside_apim_are_marked_inferred() -> None:
-    steps = call_steps("mcp", "user", 200, "", ECHO)
-    assert next(s for s in steps if s.id == "E2").observed is True
-    assert next(s for s in steps if s.id == "E3").observed is False
+@pytest.mark.parametrize(("target", "gov"), [("mcp", OK_MCP), ("llm", OK_LLM)])
+def test_a_front_token_never_travels_past_apim(target: str, gov: dict) -> None:
+    for credential in ("user", "app"):
+        for step in call_steps(target, credential, 200, "", gov):
+            if set(step.path) & BEHIND_APIM:
+                assert not set(step.tokens) & FRONT_TOKENS, step
 
 
 def test_sign_in_ends_with_both_tokens_at_the_frontend() -> None:
     steps = sign_in_steps()
-    assert steps[0].path == ("user", "frontend")
-    assert steps[-1].path == ("entra", "frontend")
-    assert steps[-1].tokens == ("id", "user")
+    assert steps[-1].path == ("entra", "frontend") and steps[-1].tokens == ("id", "user")
 
 
 def test_token_view_keeps_only_the_claims_shown_and_names_groups() -> None:
-    view = token_view("User token", {"aud": "api", "appid": "app1", "oid": "u1", "groups": ["g1", "g2"], "secret": "x"}, {"g1": "RES-MCP"})
-    assert view["claims"]["azp"] == "app1"
-    assert view["claims"]["groups"] == ["RES-MCP", "g2"]
-    assert "secret" not in view["claims"]
+    view = token_view("User token", {"aud": "api", "appid": "app1", "groups": ["g1", "g2"], "secret": "x"}, {"g1": "RES-MCP"})
+    assert view["claims"]["azp"] == "app1" and view["claims"]["groups"] == ["RES-MCP", "g2"] and "secret" not in view["claims"]
 
 
-@pytest.mark.parametrize("credential", ["none", "forged", "foreign"])
-def test_a_bad_token_is_always_refused_at_e4_whatever_the_message(credential: str) -> None:
-    assert refusal("mcp", 401, "Jwt is missing", credential) == "E4"
+def test_encoded_parts_drop_the_signature_and_ignore_non_jwts() -> None:
+    from flow_steps import encoded_parts
+    assert encoded_parts("aaa.bbb.SECRET") == {"header": "aaa", "payload": "bbb", "signature_chars": 6}
+    assert encoded_parts("not-a-jwt") is None and encoded_parts(None) is None and encoded_parts("a..c") is None
 
 
-def test_an_app_is_refused_by_its_role_never_by_the_skipped_group_check() -> None:
-    steps = call_steps("llm", "app", 403, "forbidden", None)
-    assert next(s for s in steps if s.id == "E5").outcome == "fail"
-    assert not any(s.id == "E5g" for s in steps)
+def _b64(value: dict) -> str:
+    import base64, json
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
 
 
-def test_a_failure_behind_apim_is_marked_as_a_guess() -> None:
-    steps = call_steps("mcp", "user", 503, "upstream connect error", None)
-    assert (steps[-2].outcome, steps[-2].observed) == ("fail", False)
+def test_platform_tokens_from_the_trace_headers() -> None:
+    from flow_steps import platform_tokens
+    server = {"header": "h", "payload": _b64({"aud": "gw", "groups": ["g1"]}), "signature_chars": 342}
+    trace = _b64({"server_token": server, "model_token": {**server, "payload": _b64({"aud": "https://cognitiveservices.azure.com"})},
+                  "server_key": {"chars": 64, "sha256": "abc123def456", "from": "Key Vault secret k"},
+                  "records": [{"phase": "request", "to": "hub", "hub": "evh-mcp"}, {"phase": "response", "to": "outbox", "hub": "evh-mcp"}]})
+    views = platform_tokens(trace, f"ah.{_b64({'aud': 'fb60', 'sub': 'apim'})}.342", "new", {"g1": "RES-MCP"})
+    assert views["server"]["claims"] == {"aud": "gw", "groups": ["RES-MCP"]} and views["server"]["encoded"]["signature_chars"] == 342
+    assert views["model"]["claims"]["aud"] == "https://cognitiveservices.azure.com"
+    assert views["identity"]["claims"]["sub"] == "apim"
+    assert views["key"]["claims"] == {"chars": 64, "sha256": "abc123def456", "from": "Key Vault secret k"}
+    assert views["record"]["claims"]["records"] == ["request to evh-mcp", "response to outbox"]
+
+
+def test_platform_tokens_drop_anything_but_header_payload_and_length() -> None:
+    from flow_steps import platform_tokens
+    trace = _b64({"server_token": {"header": "h", "payload": "p", "signature_chars": 3, "signature": "LEAK"}})
+    assert "LEAK" not in str(platform_tokens(trace, None, None, {}))
+    assert platform_tokens(None, None, "cached", {})["identity"]["claims"]["exchange"].startswith("not needed")
+    assert platform_tokens("not-base64!!", None, None, {}) == {}

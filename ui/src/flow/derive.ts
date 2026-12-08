@@ -6,13 +6,21 @@ export type CheckState = Outcome | "active" | "pending";
 
 const isDone = (i: number, player: PlayerState): boolean => i < player.index || (i === player.index && player.progress >= 1);
 
-/** State of each check inside a node (steps whose path is that one node), by step id. */
-export function checkStates(steps: Step[], player: PlayerState, node: NodeId): Record<string, CheckState> {
+/**
+ * State of each listed check, by step id: pending, active while one of its steps
+ * plays, then failed if any of its steps failed, else the outcome of its last step.
+ * A check may span several steps (the gateway's credential step goes to Key Vault and back).
+ */
+export function checkStates(steps: Step[], player: PlayerState, ids: string[]): Record<string, CheckState> {
   const states: Record<string, CheckState> = {};
-  steps.forEach((step, i) => {
-    if (step.path.length !== 1 || step.path[0] !== node) return;
-    states[step.id] = isDone(i, player) ? step.outcome : i === player.index ? "active" : "pending";
-  });
+  for (const id of ids) {
+    const mine = steps.map((step, i) => ({ step, i })).filter(({ step }) => step.id === id);
+    if (mine.length === 0) continue;
+    if (mine.some(({ i }) => i === player.index && !isDone(i, player))) states[id] = "active";
+    else if (mine.some(({ step, i }) => isDone(i, player) && step.outcome === "fail")) states[id] = "fail";
+    else if (mine.every(({ i }) => isDone(i, player))) states[id] = (mine[mine.length - 1] as { step: Step }).step.outcome;
+    else states[id] = mine.some(({ i }) => i <= player.index) ? "active" : "pending";
+  }
   return states;
 }
 
@@ -28,20 +36,16 @@ export function edgeStates(steps: Step[], player: PlayerState): { visited: Set<s
   return { visited, active, failed: steps[player.index]?.outcome === "fail" };
 }
 
-/**
- * Tokens each node holds after the steps played so far: a token stays where it was delivered.
- * mcp-gateway removes the server token once it has checked it (E10). Entra issues tokens and holds none.
- */
+/** Nodes that issue or hand out tokens without keeping what is sent to them. */
+const NO_HOLD: NodeId[] = ["entra"];
+
+/** Tokens each node holds after the steps played so far: a token stays where it was delivered. */
 export function heldTokens(steps: Step[], player: PlayerState): Partial<Record<NodeId, TokenKind[]>> {
   const held: Partial<Record<NodeId, TokenKind[]>> = {};
   steps.forEach((step, i) => {
-    if (!isDone(i, player) || step.outcome === "fail") return;
+    if (!isDone(i, player) || step.outcome === "fail" || step.path.length < 2) return;
     const node = step.path[step.path.length - 1] as NodeId;
-    if (node === "entra") return;
-    if (step.path.length === 1) {
-      if (step.id === "E10") held[node] = (held[node] ?? []).filter((kind) => kind !== "server");
-      return;
-    }
+    if (NO_HOLD.includes(node)) return;
     held[node] = [...new Set([...(held[node] ?? []), ...step.tokens])];
   });
   return held;

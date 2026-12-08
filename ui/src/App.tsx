@@ -1,22 +1,45 @@
 import { useState } from "react";
 import { AccessTab } from "@/access/AccessTab";
+import { AuditTab } from "@/audit/AuditTab";
 import { FlowTab } from "@/flow/FlowTab";
+import { UsageTab } from "@/usage/UsageTab";
 
-type Tab = "access" | "flow";
+type Tab = "access" | "flow" | "audit" | "usage";
 const TABS: [Tab, string][] = [
   ["access", "Access"],
   ["flow", "Flow"],
+  ["audit", "Audit"],
+  ["usage", "Usage"],
 ];
+const CRUMBS: Record<Tab, string> = {
+  access: "Who may use what",
+  flow: "Sign-in, tokens and calls, step by step",
+  audit: "What the audit hubs recorded",
+  usage: "Tokens, sign-ins and access decisions, from Log Analytics",
+};
 
-const initialTab = (): Tab => (new URLSearchParams(window.location.search).get("tab") === "flow" ? "flow" : "access");
+const initialTab = (): Tab => {
+  const asked = new URLSearchParams(window.location.search).get("tab");
+  return TABS.some(([id]) => id === asked) ? (asked as Tab) : "access";
+};
 
 export function App() {
   const [tab, setTab] = useState<Tab>(initialTab);
+  const [auditFilter, setAuditFilter] = useState(() => new URLSearchParams(window.location.search).get("correlation") ?? "");
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "dark");
 
   const pick = (next: Tab) => {
     window.history.replaceState(null, "", `/?tab=${next}`);
     setTab(next);
+  };
+  const [usageCall, setUsageCall] = useState(() => new URLSearchParams(window.location.search).get("call") ?? "");
+  const openUsage = (correlation: string) => {
+    setUsageCall(correlation);
+    pick("usage");
+  };
+  const openAudit = (correlation: string) => {
+    setAuditFilter(correlation);
+    pick("audit");
   };
   const switchTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
@@ -39,13 +62,16 @@ export function App() {
             </button>
           ))}
         </nav>
-        <span className="crumbs">{tab === "access" ? "Who may use what" : "Sign-in, tokens and calls, step by step"}</span>
+        <span className="crumbs">{CRUMBS[tab]}</span>
         <span className="spacer" />
         <button className="ghost" onClick={switchTheme} title="Switch light / dark theme" aria-label="Switch theme">
           {theme === "dark" ? "☀" : "☾"}
         </button>
       </header>
-      {tab === "access" ? <AccessTab /> : <FlowTab />}
+      {tab === "access" && <AccessTab />}
+      {tab === "flow" && <FlowTab onAudit={openAudit} />}
+      {tab === "audit" && <AuditTab key={auditFilter} initialText={auditFilter} onUsage={openUsage} />}
+      {tab === "usage" && <UsageTab key={usageCall} initialCorrelation={usageCall} onAudit={openAudit} />}
     </div>
   );
 }

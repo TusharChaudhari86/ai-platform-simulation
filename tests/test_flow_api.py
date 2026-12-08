@@ -10,19 +10,19 @@ from fastapi.testclient import TestClient
 
 from flow_api import MAX_ENTRIES, Store, make_router
 
-RAW = "RAW-USER-TOKEN"
+RAW = "hdrUser.pyldUser.RAW-USER-SIGNATURE"
 CLAIMS = {
     RAW: {"aud": "api", "azp": "frontend", "oid": "u1", "scp": "mcp.invoke llm.invoke", "groups": ["g-mcp"], "exp": 2000000000},
-    "RAW-APP-TOKEN": {"aud": "api", "azp": "frontend", "roles": ["MCP.Invoke.All"]},
-    "RAW-FOREIGN-TOKEN": {"aud": "https://management.azure.com"},
+    "hdrApp.pyldApp.RAW-APP-SIGNATURE": {"aud": "api", "azp": "frontend", "roles": ["MCP.Invoke.All"]},
+    "hdrFor.pyldFor.RAW-FOREIGN-SIGNATURE": {"aud": "https://management.azure.com"},
     "FORGED": {"aud": "x"},
 }
 
 
 class Reply:
-    def __init__(self, status: int, body: dict[str, Any]) -> None:
+    def __init__(self, status: int, body: dict[str, Any], gov: str | None = None) -> None:
         self.status_code, self._body, self.ok = status, body, status < 400
-        self.headers = {"x-correlation-id": "c-1"}
+        self.headers = {"x-correlation-id": "c-1", **({"x-gov-steps": gov} if gov else {})}
         self.text = str(body)
 
     def json(self) -> dict[str, Any]:
@@ -31,7 +31,7 @@ class Reply:
 
 class FakeMsal:
     def __init__(self) -> None:
-        self.result: dict[str, Any] = {"access_token": RAW, "id_token_claims": {"name": "Asha", "preferred_username": "asha@example.org", "oid": "u1"}}
+        self.result: dict[str, Any] = {"access_token": RAW, "id_token": "hdrId.pyldId.RAW-ID-SIGNATURE", "id_token_claims": {"name": "Asha", "preferred_username": "asha@example.org", "oid": "u1"}}
 
     def initiate_auth_code_flow(self, scopes: list[str], redirect_uri: str, response_mode: str) -> dict[str, str]:
         return {"state": "s-1", "auth_uri": f"https://login.example/authorize?redirect_uri={redirect_uri}"}
@@ -43,17 +43,16 @@ class FakeMsal:
 def make(replies: dict[str | None, Reply], clock: Any = None) -> tuple[TestClient, SimpleNamespace]:
     sent: list[tuple[str, str | None]] = []
 
-    def call(path: str, token: str | None, body: dict[str, Any]) -> Reply:
+    def call(path: str, token: str | None, body: dict[str, Any], headers: dict[str, str] | None = None) -> Reply:
         sent.append((path, token))
         if "down" in replies:
             raise requests.ConnectionError("no route")
         return replies[token]
 
     poc = SimpleNamespace(
-        frontend=FakeMsal(), USER_SCOPES=["api/mcp.invoke"], MCP="/mcp", LLM="/llm", MCP_BODY={}, LLM_BODY={}, FORGED="FORGED",
+        frontend=FakeMsal(), USER_SCOPES=["api/mcp.invoke"], LLM="/llm", FORGED="FORGED",
         call=call, claims=lambda token: CLAIMS[token], sent=sent,
-        app_token=lambda scope=None: "RAW-FOREIGN-TOKEN" if scope else "RAW-APP-TOKEN",
-        seen=lambda r: r.json()["seen"],
+        app_token=lambda scope=None: "hdrFor.pyldFor.RAW-FOREIGN-SIGNATURE" if scope else "hdrApp.pyldApp.RAW-APP-SIGNATURE",
     )
     app = FastAPI()
     app.include_router(make_router(poc, {"g-mcp": "RES-MCP"}, "http://localhost:8500/auth/callback", **({"clock": clock} if clock else {})))
@@ -65,8 +64,8 @@ def sign_in(client: TestClient) -> None:
     assert client.post("/auth/callback", data={"state": "s-1", "code": "c"}).headers["location"] == "/?tab=flow&signed_in=1"
 
 
-ECHO_OK = Reply(200, {"seen": {"aud": "gw", "azp": "platform", "oid": "u1", "scp": "mcp.forward", "groups": ["g-mcp"],
-                               "client_app": "frontend", "correlation_id": "c-1"}})
+GOV_OK = "capture=hub;killswitch=ok;access=user;policy=read;credential=keyvault;upstream=200;response=redacted-1"
+ECHO_OK = Reply(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "Escalate to [redacted:email]"}]}}, GOV_OK)
 REFUSED = Reply(401, {"statusCode": 401, "message": "Missing or invalid token for the AI platform."})
 
 
@@ -110,10 +109,10 @@ def test_session_names_the_user_and_the_cookie_is_http_only() -> None:
     assert "httponly" in response.headers["set-cookie"].lower()
     body = client.get("/api/session").json()
     assert (body["signed_in"], body["name"], body["expires_at"]) == (True, "Asha", 2000000000)
-    assert [s["id"] for s in body["scenarios"] if s["needs_user"]] == ["sign_in", "mcp", "llm"]
+    assert [s["id"] for s in body["scenarios"] if s["needs_user"]] == ["sign_in", "mcp", "mcp_write", "llm", "llm_secret"]
 
 
-@pytest.mark.parametrize("scenario", ["sign_in", "mcp", "llm"])
+@pytest.mark.parametrize("scenario", ["sign_in", "mcp", "mcp_write", "llm", "llm_secret"])
 def test_user_scenarios_need_a_sign_in(scenario: str) -> None:
     client, _ = make({})
     assert client.post("/api/flow/run", json={"scenario": scenario}).status_code == 401
@@ -123,15 +122,16 @@ def test_mcp_as_the_user_returns_steps_tokens_and_result() -> None:
     client, poc = make({RAW: ECHO_OK})
     sign_in(client)
     body = client.post("/api/flow/run", json={"scenario": "mcp"}).json()
-    assert poc.sent == [("/mcp", RAW)]
+    assert poc.sent == [("/ai/mcp/platform-tools/mcp", RAW)]
     assert body["steps"][0]["id"] == "E2" and body["steps"][-1]["path"] == ["frontend", "user"]
+    assert "G3r" in [s["id"] for s in body["steps"]]
     assert body["tokens"]["user"]["claims"]["groups"] == ["RES-MCP"]
-    assert body["tokens"]["server"]["claims"]["aud"] == "gw"
-    assert body["result"]["status"] == 200 and body["result"]["correlation_id"] == "c-1"
+    assert body["result"]["status"] == 200 and body["result"]["gov_steps"] == GOV_OK
+    assert body["result"]["answer"] == "Tool answered: Escalate to [redacted:email]"
 
 
 def test_no_raw_token_ever_reaches_the_browser() -> None:
-    client, _ = make({RAW: ECHO_OK, "RAW-APP-TOKEN": ECHO_OK, "RAW-FOREIGN-TOKEN": REFUSED, "FORGED": REFUSED, None: REFUSED})
+    client, _ = make({RAW: ECHO_OK, "hdrApp.pyldApp.RAW-APP-SIGNATURE": ECHO_OK, "hdrFor.pyldFor.RAW-FOREIGN-SIGNATURE": REFUSED, "FORGED": REFUSED, None: REFUSED})
     sign_in(client)
     seen = client.get("/api/session").text
     for scenario in ["sign_in", "mcp", "no_token", "forged_token", "wrong_audience", "app_token"]:
@@ -139,11 +139,11 @@ def test_no_raw_token_ever_reaches_the_browser() -> None:
     assert "RAW-" not in seen
 
 
-@pytest.mark.parametrize(("scenario", "token"), [("no_token", None), ("forged_token", "FORGED"), ("wrong_audience", "RAW-FOREIGN-TOKEN")])
+@pytest.mark.parametrize(("scenario", "token"), [("no_token", None), ("forged_token", "FORGED"), ("wrong_audience", "hdrFor.pyldFor.RAW-FOREIGN-SIGNATURE")])
 def test_bad_tokens_run_without_a_sign_in_and_stop_at_e4(scenario: str, token: str | None) -> None:
     client, poc = make({token: REFUSED})
     body = client.post("/api/flow/run", json={"scenario": scenario}).json()
-    assert poc.sent == [("/mcp", token)]
+    assert poc.sent == [("/ai/mcp/platform-tools/mcp", token)]
     assert [s["id"] for s in body["steps"] if s["outcome"] == "fail"] == ["E4", "401"]
     assert body["result"]["message"] == "Missing or invalid token for the AI platform."
 
@@ -153,7 +153,7 @@ def test_llm_answer_is_returned() -> None:
     sign_in(client)
     body = client.post("/api/flow/run", json={"scenario": "llm"}).json()
     assert poc.sent == [("/llm", RAW)]
-    assert body["result"]["answer"] == "Model answered: ok" and "server" not in body["tokens"]
+    assert body["result"]["answer"] == "Model answered: ok"
 
 
 def test_apim_unreachable_is_a_502_not_a_crash() -> None:
@@ -205,3 +205,21 @@ def test_an_sso_frontend_refused_its_own_token_is_shown_as_a_step_not_a_crash() 
     assert poc.sent == [], "nothing is sent to APIM without a token"
     assert [s["outcome"] for s in body["steps"]] == ["ok", "fail", "fail"]
     assert "AADSTS501051" in body["result"]["message"] and "Trace ID" not in body["result"]["message"]
+
+
+def test_a_gateway_refusal_is_read_from_its_json_rpc_error_and_steps() -> None:
+    refused = Reply(403, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "Refused: the request contains a secret (password).",
+                                                               "data": {"step": "policy"}}}, "capture=hub;killswitch=ok;access=user;policy=refused-403")
+    client, _ = make({RAW: refused})
+    sign_in(client)
+    body = client.post("/api/flow/run", json={"scenario": "mcp_write"}).json()
+    assert body["result"]["message"] == "Refused: the request contains a secret (password)."
+    assert [s["id"] for s in body["steps"] if s["outcome"] == "fail"] == ["G3", "403"]
+
+
+def test_tokens_are_shown_as_sent_but_never_with_their_signature() -> None:
+    client, _ = make({RAW: ECHO_OK})
+    sign_in(client)
+    tokens = client.post("/api/flow/run", json={"scenario": "sign_in"}).json()["tokens"]
+    assert tokens["user"]["encoded"] == {"header": "hdrUser", "payload": "pyldUser", "signature_chars": len("RAW-USER-SIGNATURE")}
+    assert tokens["id"]["encoded"]["payload"] == "pyldId"

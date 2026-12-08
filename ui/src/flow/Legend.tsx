@@ -13,7 +13,11 @@ export function Legend({ steps }: { steps: Step[] }) {
           {TOKENS[kind].label}
         </span>
       ))}
-      <span className="faint">a dot on a box: it holds that token</span>
+      <span>
+        <i className="swatch-black-box" />
+        black box: the user / app never sees it
+      </span>
+      <span className="faint">🔒 internal token · a dot on a box: it holds that token</span>
     </div>
   );
 }

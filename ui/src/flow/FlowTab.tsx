@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, post } from "@/api";
 import { Legend } from "@/flow/Legend";
-import { NetworkDiagram } from "@/flow/NetworkDiagram";
+import { type DiagramView, NetworkDiagram } from "@/flow/NetworkDiagram";
 import { PlayerBar } from "@/flow/PlayerBar";
 import { ResultBar } from "@/flow/ResultBar";
 import { ScenarioBar } from "@/flow/ScenarioBar";
@@ -12,15 +12,20 @@ import { usePlayer } from "@/flow/usePlayer";
 import type { Flow, Session, Step, TokenKind } from "@/types";
 
 const NO_STEPS: Step[] = [];
+const VIEWS: [DiagramView, string, string][] = [
+  ["platform", "Platform view", "Everything, as the platform team sees it"],
+  ["caller", "Caller's view", "Only what a user or app can see from outside: the rest is a black box"],
+];
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Sign-in and calls through the platform, played back step by step on the network. */
-export function FlowTab() {
+export function FlowTab({ onAudit }: { onAudit?: (correlation: string) => void }) {
   const [session, setSession] = useState<Session | null>(null);
   const [flow, setFlow] = useState<Flow | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [speed, setSpeed] = useState(1);
+  const [view, setView] = useState<DiagramView>("platform");
   const steps = flow?.steps ?? NO_STEPS;
   const player = usePlayer(steps, speed);
   const step = steps[player.state.index];
@@ -70,16 +75,23 @@ export function FlowTab() {
         <ScenarioBar session={session} active={flow?.scenario ?? null} busy={busy} onRun={run} onSignOut={signOut} />
         {error && <div className="msg err banner">{error}</div>}
         <div className="canvas">
-          <NetworkDiagram steps={steps} player={player.state} reducedMotion={reducedMotion} />
+          <NetworkDiagram steps={steps} player={player.state} reducedMotion={reducedMotion} tokens={flow?.tokens ?? {}} view={view} />
+          <div className="mode-switch view-switch" role="group" aria-label="Whose view">
+            {VIEWS.map(([id, label, hint]) => (
+              <button key={id} className={id === view ? "active" : ""} aria-pressed={id === view} title={hint} onClick={() => setView(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
           <Legend steps={steps} />
           {!flow && (
             <div className="hint-card">
-              {session.signed_in ? "Pick a scenario above to watch it travel." : "Sign in with Microsoft, then pick a scenario. The three bad-token scenarios work without signing in."}
+              {session.signed_in ? "Pick a scenario above to watch it travel." : "Sign in with Microsoft, then pick a scenario. The bad-token scenarios work without signing in."}
             </div>
           )}
         </div>
         {flow && <PlayerBar player={player} total={steps.length} speed={speed} onSpeed={setSpeed} />}
-        {flow?.result && finished && <ResultBar result={flow.result} />}
+        {flow?.result && finished && <ResultBar result={flow.result} onAudit={onAudit} />}
       </main>
       <aside>
         {flow && step ? (
@@ -98,8 +110,10 @@ export function FlowTab() {
           <div className="muted intro">
             <h3>How to read this</h3>
             <p>Each scenario makes a <b>real call</b> against DEV, then replays it on the network.</p>
-            <p>Coloured chips are tokens. Watch where each one stops: the user token ends at APIM, and a different token goes on.</p>
-            <p><span className="tag observed">observed</span> steps were seen in the real response. <span className="tag inferred">inferred</span> steps happen inside the platform and are worked out from that response.</p>
+            <p>Coloured chips are tokens. Watch where each one stops: the user token ends at APIM. At the <b>token swap</b> it turns into a server token (traded at Entra), which goes on to mcp-gateway; only the gateway's own key or identity reaches the MCP server or the model.</p>
+            <p>The hatched area is a <b>black box</b> to the user or app: internal tokens (🔒), credentials, policies and endpoints. Switch to <b>Caller's view</b> to see only what an outside caller sees.</p>
+            <p>mcp-gateway runs four steps on every call: <b>capture</b> to Event Hubs and its kill switch, <b>server access</b>, <b>policy</b> on the request and the answer, and <b>credentials</b> from Key Vault.</p>
+            <p><span className="tag observed">observed</span> steps were seen in the real response, including the gateway's x-gov-steps header. <span className="tag inferred">inferred</span> steps are worked out from it.</p>
             <p>Raw tokens never leave the local server; only their claims are shown here.</p>
           </div>
         )}

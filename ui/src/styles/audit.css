@@ -1,0 +1,30 @@
+/* Audit tab: the stored events, and the picked one beside them. */
+.audit { display: grid; grid-template-columns: minmax(0, 1fr) 440px; min-height: 0; }
+.audit select { background: var(--input); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; color: var(--text); font: inherit; font-size: 12.5px; }
+.live-toggle { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.live-toggle input { accent-color: var(--accent); }
+
+.hub-status.live { color: var(--ok); }
+.hub-status.connecting { color: var(--warn); }
+.hub-status.error { color: var(--danger); }
+
+.audit-table td { padding: 6px 10px; }
+.audit-table .nowrap { white-space: nowrap; }
+.audit-table .ellipsis { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-table .summary { max-width: 420px; }
+.audit-table .src { font-size: 12.5px; white-space: nowrap; }
+.audit-table .src.gateway { color: var(--t-server); }
+.audit-table .src.apim { color: var(--accent); }
+.badge.hub { color: var(--muted); }
+.badge.phase.good { color: var(--ok); }
+.badge.phase.bad { color: var(--danger); }
+.badge.phase.neutral { color: var(--faint); }
+
+.audit-detail .meta { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 10px 0 0; font-size: 12.5px; }
+.audit-detail .meta dt { color: var(--faint); }
+.audit-detail .meta dd { margin: 0; overflow-wrap: anywhere; }
+.trail { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.trail li { display: flex; gap: 8px; align-items: center; padding: 4px 8px; border: 1px solid var(--border-soft); border-radius: 6px; cursor: pointer; }
+.trail li:hover { border-color: var(--border); }
+.trail li.current { border-color: var(--accent); background: var(--accent-soft); }
+pre.json { margin: 0; padding: 10px; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 6px; font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; }

@@ -18,8 +18,21 @@ export function TokenCard({ kind, view, swappedFrom }: Props) {
       <div className="token-head">
         <span className="dot" style={{ background: meta.color }} />
         <b>{view?.label ?? meta.label}</b>
+        {meta.internal ? (
+          <span className="tag internal" title="Exists only inside the platform; shown here because token trace is on in DEV">inside the black box</span>
+        ) : (
+          <span className="tag visible" title="The caller holds or sees this one">visible to the user / app</span>
+        )}
       </div>
       <div className="token-what">{meta.what}</div>
+      {view?.encoded ? (
+        <div className="encoded" title="The token as sent: header.payload.signature (base64url). The signature stays on the server.">
+          <span className="enc-header">{view.encoded.header}</span>.<span className="enc-payload">{view.encoded.payload}</span>.
+          <span className="enc-signature">[signature hidden, {view.encoded.signature_chars} characters]</span>
+        </div>
+      ) : view ? null : meta.hiddenIn ? (
+        <div className="encoded-note">Value: not reported by the platform (token trace off); it exists only in {meta.hiddenIn}.</div>
+      ) : null}
       {view && (
         <dl className="claims">
           {CLAIMS.filter(([claim]) => claim in view.claims).map(([claim, meaning]) => {

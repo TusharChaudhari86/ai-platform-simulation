@@ -43,6 +43,7 @@ describe("layout", () => {
     expect(payloadLabel(step("E11", ["apim", "frontend"]))).toBe("response");
     expect(payloadLabel(step("E11", ["frontend", "user"]))).toBe("result");
     expect(payloadLabel(step("401", ["apim", "frontend"], [], "fail"))).toBe("401");
+    expect(payloadLabel(step("G4", ["gateway", "keyvault"]))).toBe("key request");
   });
 });
 
@@ -85,9 +86,17 @@ describe("player", () => {
 
 describe("derive", () => {
   it("shows each check as pending, active, then its outcome", () => {
-    expect(checkStates(STEPS, { index: 0, progress: 0.2, playing: true }, "apim")).toEqual({ E4: "pending" });
-    expect(checkStates(STEPS, { index: 1, progress: 0.2, playing: true }, "apim")).toEqual({ E4: "active" });
-    expect(checkStates(STEPS, { index: 2, progress: 0, playing: true }, "apim")).toEqual({ E4: "ok" });
+    expect(checkStates(STEPS, { index: 0, progress: 0.2, playing: true }, ["E4"])).toEqual({ E4: "pending" });
+    expect(checkStates(STEPS, { index: 1, progress: 0.2, playing: true }, ["E4"])).toEqual({ E4: "active" });
+    expect(checkStates(STEPS, { index: 2, progress: 0, playing: true }, ["E4"])).toEqual({ E4: "ok" });
+  });
+
+  it("follows a check that spans several steps, and marks it failed if one failed", () => {
+    const g4 = [step("G4", ["gateway", "keyvault"]), step("G4", ["keyvault", "gateway"], ["key"])];
+    expect(checkStates(g4, { index: 1, progress: 0.3, playing: true }, ["G4"])).toEqual({ G4: "active" });
+    expect(checkStates(g4, { index: 1, progress: 1, playing: false }, ["G4"])).toEqual({ G4: "ok" });
+    const failed = [step("G4", ["gateway", "keyvault"], [], "fail"), step("502", ["gateway", "apim"], [], "fail")];
+    expect(checkStates(failed, { index: 1, progress: 0, playing: true }, ["G4"])).toEqual({ G4: "fail" });
   });
 
   it("separates the edge in use from edges already travelled", () => {
@@ -107,8 +116,11 @@ describe("derive", () => {
     expect(held.gateway).toEqual(["server"]);
   });
 
-  it("removes the server token once mcp-gateway has checked it", () => {
-    expect(heldTokens(STEPS, { index: 3, progress: 1, playing: false }).gateway).toEqual([]);
+  it("keeps records at Event Hubs and the key at the gateway", () => {
+    const steps = [step("G1", ["gateway", "audit"], ["record"]), step("G4", ["keyvault", "gateway"], ["key"])];
+    const held = heldTokens(steps, { index: 1, progress: 1, playing: false });
+    expect(held.audit).toEqual(["record"]);
+    expect(held.gateway).toEqual(["key"]);
   });
 
   it("holds nothing before a step has finished", () => {
@@ -120,5 +132,22 @@ describe("heldTokens at Entra", () => {
   it("shows nothing on Entra: it issues tokens and keeps none", () => {
     const steps = [step("E8", ["apim", "entra"], ["user", "identity"])];
     expect(heldTokens(steps, { index: 0, progress: 1, playing: false })).toEqual({});
+  });
+});
+
+describe("token values", () => {
+  it("shortens a token for a moving chip without its signature", async () => {
+    const { shortValue } = await import("@/flow/tokens");
+    expect(shortValue({ header: "eyJ0eXAiOiJKV1Qi", payload: "eyJhdWQiOiJhcGkifQabcdef", signature_chars: 342 })).toBe("eyJ0eXAi…abcdef.•••");
+    expect(shortValue(undefined)).toBe("");
+  });
+});
+
+describe("chip values", () => {
+  it("summarises secrets and records, never shows a key", async () => {
+    const { chipValue } = await import("@/flow/tokens");
+    expect(chipValue({ label: "Server key", claims: { chars: 64, sha256: "abc123def456" } })).toBe("secret, sha256:abc123def456");
+    expect(chipValue({ label: "Audit records", claims: { records: ["request to evh", "response to evh"] } })).toBe("2 record(s) to Event Hubs");
+    expect(chipValue(undefined)).toBe("");
   });
 });
